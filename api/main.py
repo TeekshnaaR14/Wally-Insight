@@ -5,8 +5,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlmodel import Session, select
 
-from .database import create_db_and_tables, engine
+from .database import create_db_and_tables, ensure_budget_start_date, engine
 from .demo import generate_demo
+from .routers import assistant
 from .routers import (
     transactions,
     recurring_transactions,
@@ -17,11 +18,16 @@ from .routers import (
     api_keys,
     budgets,
     spending_history,
+    subscriptions,
+    budget_alerts,
+    insights,
 )
 from .models.app import AppConfig, DEFAULT_CONFIG
 from .models.categories import Category, DEFAULT_CATEGORIES
 from .models.currency import Currency, DEFAULT_CURRENCIES
 from .models.budgets import Budget
+from .services.budget_alerts import create_scheduler
+from .routers import subscription_alerts
 
 
 VERSION = "1.16"
@@ -36,6 +42,7 @@ async def lifespan(app: FastAPI):
     # Live version
     else:
         create_db_and_tables()
+        ensure_budget_start_date()
 
     # Init database session
     with Session(engine) as db:
@@ -56,7 +63,13 @@ async def lifespan(app: FastAPI):
                 db.add(Currency(**item))
         db.commit()
 
+    # Start the background jobs that raise budget and subscription price alerts
+    scheduler = create_scheduler()
+    scheduler.start()
+
     yield  # App is running
+
+    scheduler.shutdown(wait=False)
 
 
 # Init FastAPI
@@ -70,7 +83,10 @@ app = FastAPI(
 # Allow your dev frontend origin
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5500"],
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://127.0.0.1:8080",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -79,13 +95,18 @@ app.add_middleware(
 # Add routes
 app.include_router(transactions.router)
 app.include_router(recurring_transactions.router)
+app.include_router(subscription_alerts.router)
 app.include_router(categories.router)
 app.include_router(tags.router)
 app.include_router(currency.router)
 app.include_router(auth.router)
+app.include_router(assistant.router)
 app.include_router(api_keys.router)
 app.include_router(budgets.router)
 app.include_router(spending_history.router)
+app.include_router(subscriptions.router)
+app.include_router(budget_alerts.router)
+app.include_router(insights.router)
 
 
 # Add root route
